@@ -19,7 +19,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       - name: Install dependencies
@@ -30,3 +30,53 @@ jobs:
 
       - name: Production build
         run: npm run build
+
+  windows-package:
+    name: Build and launch the Windows portable app
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[fleet-package]'))
+    needs: smoke
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Build the existing Windows portable target
+        run: npm run dist:win
+      - name: Verify the portable executable opens its window
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $packages = @(Get-ChildItem release -File -Filter 'Fleet-Designer-Orbital-Works-*.exe')
+          if ($packages.Count -ne 1) { throw 'Expected exactly one portable executable.' }
+          $prior = @(Get-Process | Select-Object -ExpandProperty Id)
+          $launcher = Start-Process -FilePath $packages[0].FullName -PassThru
+          try {
+            $found = $false
+            foreach ($attempt in 1..45) {
+              $window = Get-Process | Where-Object {
+                $_.Id -notin $prior -and $_.MainWindowHandle -ne 0 -and
+                $_.MainWindowTitle -eq 'Fleet Designer - Orbital Works'
+              } | Select-Object -First 1
+              if ($window) { $found = $true; break }
+              Start-Sleep -Seconds 2
+            }
+            if (-not $found) { throw 'The portable executable did not open the Fleet Designer window.' }
+            $hash = (Get-FileHash -Algorithm SHA256 $packages[0].FullName).Hash.ToLowerInvariant()
+            "$hash  $($packages[0].Name)" | Set-Content -Encoding ascii "release/$($packages[0].Name).sha256"
+            Write-Host "Fleet Designer portable window opened; SHA-256 $hash"
+          } finally {
+            if ($window) { Stop-Process -Id $window.Id -ErrorAction SilentlyContinue }
+            Stop-Process -Id $launcher.Id -ErrorAction SilentlyContinue
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fleet-designer-windows-portable-${{ github.sha }}
+          path: |
+            release/Fleet-Designer-Orbital-Works-*.exe
+            release/Fleet-Designer-Orbital-Works-*.exe.sha256
+          if-no-files-found: error
