@@ -53,6 +53,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $packages = @(Get-ChildItem release -File -Filter 'Fleet-Designer-Orbital-Works-*.exe')
           if ($packages.Count -ne 1) { throw 'Expected exactly one portable executable.' }
+          $html = Get-Content -Raw 'dist/index.html'
+          $title = [regex]::Match($html, '<title>([^<]+)</title>').Groups[1].Value
+          if (-not $title) { throw 'The packaged page has no document title.' }
           $prior = @(Get-Process | Select-Object -ExpandProperty Id)
           $launcher = Start-Process -FilePath $packages[0].FullName -PassThru
           try {
@@ -60,12 +63,19 @@ jobs:
             foreach ($attempt in 1..45) {
               $window = Get-Process | Where-Object {
                 $_.Id -notin $prior -and $_.MainWindowHandle -ne 0 -and
-                $_.MainWindowTitle -eq 'Fleet Designer - Orbital Works'
+                $_.MainWindowTitle -eq $title
               } | Select-Object -First 1
               if ($window) { $found = $true; break }
               Start-Sleep -Seconds 2
             }
-            if (-not $found) { throw 'The portable executable did not open the Fleet Designer window.' }
+            if (-not $found) {
+              Get-Process | Where-Object { $_.Id -notin $prior -and $_.ProcessName -like '*Fleet*' } |
+                Select-Object Id, ProcessName, MainWindowTitle | Format-Table | Out-String | Write-Host
+              $launcher.Refresh()
+              if ($launcher.HasExited) { Write-Host "Portable launcher exit code: $($launcher.ExitCode)" }
+              throw "The portable executable did not show packaged document title: $title"
+            }
+            Write-Host "Packaged document window detected: $($window.MainWindowTitle)"
             $hash = (Get-FileHash -Algorithm SHA256 $packages[0].FullName).Hash.ToLowerInvariant()
             "$hash  $($packages[0].Name)" | Set-Content -Encoding ascii "release/$($packages[0].Name).sha256"
             Write-Host "Fleet Designer portable window opened; SHA-256 $hash"
