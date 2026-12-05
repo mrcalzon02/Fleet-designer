@@ -32,7 +32,9 @@ async function electronBinaryStatus() {
     return { ok: false, reason: 'Electron path.txt is empty.' };
   }
 
-  const binaryPath = path.join(electronRoot, relativeBinaryPath);
+  // Electron writes path.txt relative to its extracted dist directory.
+  const distRoot = process.env.ELECTRON_OVERRIDE_DIST_PATH || path.join(electronRoot, 'dist');
+  const binaryPath = path.join(distRoot, relativeBinaryPath);
   if (!(await exists(binaryPath))) {
     return { ok: false, reason: `Electron binary referenced by path.txt is missing: ${binaryPath}` };
   }
