@@ -1,0 +1,79 @@
+name: Verify and promote Fleet Designer Windows prototype
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/promote-portable.yml]
+permissions:
+  contents: read
+concurrency:
+  group: fleet-designer-windows-0-1-0
+  cancel-in-progress: false
+env:
+  FLEET_SOURCE: 7865015279e1b6af7d3582943aaed8d2bf58563f
+  FLEET_NAME: Fleet-Designer-Orbital-Works-0.1.0-x64.exe
+  FLEET_SHA: e15cdfb0f55188a5b8bef61daab21a09e362f54ed1ad89adc6e790b0db89e672
+  FLEET_TAG: fleet-designer-v0.1.0
+jobs:
+  verify:
+    if: github.repository == 'mrcalzon02/Fleet-designer' && startsWith(github.event.head_commit.message, '[fleet-verified-release]')
+    runs-on: windows-2025
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Fetch exact previously window-tested portable candidate
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 47474145834 --repo $env:GITHUB_REPOSITORY --name "fleet-designer-windows-portable-$env:FLEET_SOURCE" --dir fleet-package
+          if ($LASTEXITCODE -ne 0) { throw 'Exact candidate artifact unavailable' }
+          $exe = Join-Path fleet-package $env:FLEET_NAME
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant() -ne $env:FLEET_SHA) {
+            throw 'Previously tested executable digest mismatch'
+          }
+      - name: Play an ordinary contract in the exact portable EXE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path (Join-Path fleet-package $env:FLEET_NAME)).Path
+          $process = Start-Process -FilePath $exe -ArgumentList '--remote-debugging-address=127.0.0.1','--remote-debugging-port=49231' -PassThru
+          try {
+            node scripts/verify-portable-gameplay.mjs
+            if ($LASTEXITCODE -ne 0) { throw 'Native gameplay proof failed' }
+          } finally {
+            Stop-Process -Id $process.Id -ErrorAction SilentlyContinue
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fleet-designer-native-delivery-proof
+          path: fleet-native-proof
+          if-no-files-found: error
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify the release bytes and publish a new prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download 47474145834 --repo "$GITHUB_REPOSITORY" --name "fleet-designer-windows-portable-$FLEET_SOURCE" --dir fleet-package
+          cd fleet-package
+          printf '%s  %s\n' "$FLEET_SHA" "$FLEET_NAME" | sha256sum -c -
+          printf '%s  %s\n' "$FLEET_SHA" "$FLEET_NAME" > "$FLEET_NAME.sha256"
+          gh release create "$FLEET_TAG" --repo "$GITHUB_REPOSITORY" --target "$FLEET_SOURCE" --prerelease \
+            --title "Fleet Designer 0.1.0 — Windows portable prototype" \
+            --notes "Windows x64 portable prototype. The exact executable opened natively and passed the starter cargo contract: accept, queue production, advance a cycle, deliver both units and receive one payment. Progress is in-memory in this prototype; no installer, Linux desktop build, or save persistence is included." \
+            "$FLEET_NAME" "$FLEET_NAME.sha256"
+          gh release view "$FLEET_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,targetCommitish,assets,url
